@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<title>ひろばチャット</title>
+<style>
+:root{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#222;background:#f7f8fa}
+*{box-sizing:border-box}body{margin:0;min-height:100vh}
+header{height:62px;background:#fff;border-bottom:1px solid #e8eaf0;display:flex;align-items:center;padding:0 22px;gap:12px;position:sticky;top:0;z-index:2}
+.logo{font-size:20px;font-weight:800;letter-spacing:-.6px}.dot{width:9px;height:9px;border-radius:50%;background:#36bf83;display:inline-block}
+.wrap{max-width:900px;margin:28px auto;padding:0 16px}
+.panel{background:white;border:1px solid #e8eaf0;border-radius:18px;overflow:hidden;box-shadow:0 8px 30px #1d2a4410}
+.top{padding:18px 22px;border-bottom:1px solid #eef0f4;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.top h1{font-size:18px;margin:0}.sub{color:#858b98;font-size:12px;margin-top:4px}
+#status{font-size:12px;color:#7b8290;display:flex;align-items:center;gap:7px}
+#messages{height:min(62vh,620px);min-height:330px;overflow:auto;padding:20px;background:#fbfcfd}
+.msg{margin:0 0 17px;max-width:78%}.msg.mine{margin-left:auto}
+.meta{font-size:11px;color:#9299a5;margin:0 0 5px 3px}.bubble{display:inline-block;padding:10px 13px;border-radius:15px;background:#eef1f6;line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap}
+.mine .bubble{background:#dff7eb}.time{font-size:10px;color:#a1a6af;margin-left:7px}
+.empty{text-align:center;color:#9aa1ad;padding:75px 10px;font-size:14px}
+.composer{padding:16px;border-top:1px solid #eef0f4;background:white}
+.name-row{display:flex;gap:8px;margin-bottom:10px}
+input,textarea{font:inherit;border:1px solid #e0e4eb;border-radius:11px;padding:11px 13px;outline:none;background:#fff}
+input:focus,textarea:focus{border-color:#70cba2;box-shadow:0 0 0 3px #70cba21c}
+#nickname{width:190px}#message{width:100%;resize:none;min-height:48px;max-height:130px}
+.sendrow{display:flex;justify-content:space-between;align-items:center;margin-top:9px;gap:10px}
+button{border:0;border-radius:11px;background:#202a35;color:#fff;padding:11px 20px;font-weight:700;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}.hint{font-size:11px;color:#9aa1ad}
+.notice{font-size:12px;color:#8a909c;line-height:1.6;padding:12px 4px}
+@media(max-width:600px){.wrap{margin:14px auto;padding:0 10px}.top{padding:15px}.composer{padding:12px}#messages{height:60vh;min-height:300px;padding:14px}.msg{max-width:90%}#nickname{width:140px}}
+</style>
+</head>
+<body>
+<header><span class="dot"></span><div class="logo">ひろばチャット</div><span style="color:#9aa1ad;font-size:12px">みんなの公開チャット</span></header>
+<main class="wrap">
+<section class="panel">
+  <div class="top"><div><h1>みんなのチャット</h1><div class="sub">ここにいる人とリアルタイムで話そう</div></div><div id="status"><span class="dot"></span><span>接続準備中</span></div></div>
+  <div id="messages"><div class="empty">チャットに接続しています…</div></div>
+  <form class="composer" id="form">
+    <div class="name-row"><input id="nickname" maxlength="20" placeholder="ニックネーム" autocomplete="nickname" required><span class="hint" style="align-self:center">登録不要</span></div>
+    <textarea id="message" maxlength="1000" placeholder="メッセージを入力…" required></textarea>
+    <div class="sendrow"><span class="hint">公開チャットです。個人情報は書き込まないでください。</span><button id="send" type="submit" disabled>送信</button></div>
+  </form>
+</section>
+<div class="notice">このチャットはURLを知っている人なら誰でも閲覧・投稿できます。住所、電話番号、パスワードなどの個人情報は投稿しないでください。</div>
+</main>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import { getFirestore, collection, addDoc, query, orderBy, limit, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+// Firebase Consoleで作成したWebアプリの設定をここに貼り付けてください。
+const firebaseConfig = {
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+  projectId: "YOUR_PROJECT_ID",
+  appId: "YOUR_APP_ID"
+};
+
+const $ = id => document.getElementById(id);
+const messages = $("messages"), send = $("send"), form = $("form");
+$("nickname").value = localStorage.getItem("hibaba_nickname") || "";
+let db, uid, ready = false;
+
+function setStatus(text, good=false) {
+  $("status").lastElementChild.textContent = text;
+  $("status").firstElementChild.style.background = good ? "#36bf83" : "#e3a34b";
+}
+function showError(text) {
+  messages.innerHTML = "";
+  const el = document.createElement("div"); el.className = "empty"; el.textContent = text;
+  messages.append(el);
+}
+function safeText(tag, cls, value) {
+  const el = document.createElement(tag); if(cls) el.className=cls; el.textContent=value; return el;
+}
+function render(snapshot) {
+  messages.replaceChildren();
+  if(snapshot.empty){ messages.append(safeText("div","empty","まだメッセージはありません。最初の投稿をどうぞ！")); return; }
+  snapshot.forEach(doc => {
+    const d=doc.data(), mine=d.uid===uid;
+    const item=safeText("div","msg"+(mine?" mine":""),"");
+    const meta=safeText("div","meta",String(d.name||"ゲスト")+" ・ "+(d.createdAt?.toDate ? d.createdAt.toDate().toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"}) : "たった今"));
+    const bubble=safeText("div","bubble",String(d.text||""));
+    item.append(meta,bubble); messages.append(item);
+  });
+  messages.scrollTop=messages.scrollHeight;
+}
+async function start(){
+  if(firebaseConfig.apiKey.startsWith("YOUR_")) {
+    setStatus("初期設定が必要です");
+    showError("公開するには、READMEの手順でFirebaseを設定してください。設定後、このページを再読み込みしてください。");
+    return;
+  }
+  try{
+    const app=initializeApp(firebaseConfig);
+    const auth=getAuth(app);
+    db=getFirestore(app);
+    const cred=await signInAnonymously(auth); uid=cred.user.uid;
+    const q=query(collection(db,"messages"),orderBy("createdAt","asc"),limit(150));
+    onSnapshot(q,render,err=>{console.error(err);setStatus("接続エラー");});
+    ready=true; send.disabled=false; setStatus("オンライン",true);
+  }catch(e){console.error(e);setStatus("接続できません");showError("接続に失敗しました。Firebaseの設定とルールを確認してください。");}
+}
+form.addEventListener("submit",async e=>{
+  e.preventDefault();
+  const name=$("nickname").value.trim().slice(0,20);
+  const text=$("message").value.trim();
+  if(!ready||!name||!text)return;
+  send.disabled=true;
+  try{
+    localStorage.setItem("hibaba_nickname",name);
+    await addDoc(collection(db,"messages"),{name,text,uid,createdAt:serverTimestamp()});
+    $("message").value="";
+  }catch(e){alert("送信できませんでした。通信状態を確認してください。");console.error(e);}
+  finally{send.disabled=false;}
+});
+start();
+</script>
+</body>
+</html>
